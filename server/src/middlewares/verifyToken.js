@@ -6,6 +6,7 @@ const env = require('../config/env');
 
 /**
  * Middleware: verifikasi Bearer JWT, isi req.user = { id, role }.
+ * ID user pada skema Patungan bertipe integer.
  */
 module.exports = (req, res, next) => {
   const header = req.headers.authorization || '';
@@ -15,9 +16,13 @@ module.exports = (req, res, next) => {
   }
   try {
     const payload = jwt.verify(token, env.JWT_SECRET);
-    req.user = { id: payload.sub, role: payload.role };
+    const userId = Number(payload.sub);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return next(new AppError('Token tidak valid atau kedaluwarsa', 401));
+    }
+    req.user = { id: userId, role: payload.role || 'user' };
     return next();
-  } catch (_e) {
+  } catch {
     return next(new AppError('Token tidak valid atau kedaluwarsa', 401));
   }
 };

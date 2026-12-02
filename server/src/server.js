@@ -1,7 +1,7 @@
 'use strict';
 
 const app = require('./app');
-const pool = require('./config/db');
+const { pool } = require('./config/db');
 const env = require('./config/env');
 
 const server = app.listen(env.PORT, () => {

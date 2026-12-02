@@ -1,6 +1,7 @@
 const js = require('@eslint/js');
 
 module.exports = [
+  { ignores: ['node_modules/**', 'coverage/**'] },
   js.configs.recommended,
   {
     languageOptions: {
@@ -15,13 +16,17 @@ module.exports = [
         exports: 'writable',
         Buffer: 'readonly',
         console: 'readonly',
+        URL: 'readonly',
         setTimeout: 'readonly',
         clearTimeout: 'readonly',
       },
     },
     rules: {
       'no-console': 'warn',
-      'no-unused-vars': ['error', { argsIgnorePattern: '^_|next' }],
+      'no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_|next', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' },
+      ],
       'no-var': 'error',
       'prefer-const': 'error',
       eqeqeq: ['error', 'always'],
