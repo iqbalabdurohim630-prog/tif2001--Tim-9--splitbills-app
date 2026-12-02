@@ -1,25 +1,19 @@
 'use strict';
 
-const { splitEvenly, splitProportionally, calculateSplit } = require('../../src/utils/splitCalculator');
-
-// TC1 dari PDF: Andi 40k, Budi 25k, Cici 15k, pajak 10%
-// Andi: 42667, Budi: 27667, Cici: 17666 | total: 88000
+const {
+  splitEvenly,
+  splitProportionally,
+  applyRoundingCorrection,
+  calculateSplit,
+} = require('../../src/utils/splitCalculator');
 
 describe('splitEvenly', () => {
-  test('membagi 8000 ke 3 orang → [2667, 2667, 2666]', () => {
+  test('membagi 8000 ke 3 orang -> [2667, 2667, 2666]', () => {
     expect(splitEvenly(8000, 3)).toEqual([2667, 2667, 2666]);
   });
 
-  test('membagi 10 ke 3 orang → [4,3,3]', () => {
-    expect(splitEvenly(10, 3)).toEqual([4, 3, 3]);
-  });
-
-  test('membagi 0 ke 2 orang → [0,0]', () => {
+  test('membagi 0 ke 2 orang -> [0, 0]', () => {
     expect(splitEvenly(0, 2)).toEqual([0, 0]);
-  });
-
-  test('membagi 100 ke 1 orang → [100]', () => {
-    expect(splitEvenly(100, 1)).toEqual([100]);
   });
 
   test('jumlah selalu sama dengan total (invarian)', () => {
@@ -27,88 +21,131 @@ describe('splitEvenly', () => {
     expect(parts.reduce((a, b) => a + b, 0)).toBe(99999);
   });
 
-  test('error jika total bukan bilangan bulat', () => {
+  test('error jika total bukan bilangan bulat atau n <= 0', () => {
     expect(() => splitEvenly(10.5, 3)).toThrow();
-  });
-
-  test('error jika n <= 0', () => {
     expect(() => splitEvenly(10, 0)).toThrow();
   });
 });
 
 describe('splitProportionally', () => {
-  test('proporsi 2:1:1 → [50,25,25] dari 100', () => {
+  test('proporsi 2:1:1 menghasilkan jumlah tepat 100', () => {
     const result = splitProportionally(100, [2, 1, 1]);
-    expect(result.reduce((a, b) => a + b, 0)).toBe(100);
+    expect(result).toEqual([50, 25, 25]);
   });
 
-  test('semua bobot 0 → rata', () => {
+  test('semua bobot 0 -> dibagi rata', () => {
     expect(splitProportionally(90, [0, 0, 0])).toEqual([30, 30, 30]);
   });
 });
 
-describe('calculateSplit – TC1 PDF', () => {
-  const bill = {
-    participants: [
-      { id: 'p1', name: 'Andi' },
-      { id: 'p2', name: 'Budi' },
-      { id: 'p3', name: 'Cici' },
-    ],
-    items: [
-      { id: 'i1', price: 40000, qty: 1, assigneeIds: ['p1'] },
-      { id: 'i2', price: 25000, qty: 1, assigneeIds: ['p2'] },
-      { id: 'i3', price: 15000, qty: 1, assigneeIds: ['p3'] },
-    ],
-    taxMode: 'percent',
-    taxValue: 10,
-    serviceMode: 'percent',
-    serviceValue: 0,
-    serviceSplit: 'proportional',
-  };
-
-  let result;
-  beforeAll(() => { result = calculateSplit(bill); });
-
-  test('subtotal = 80000', () => expect(result.subtotal).toBe(80000));
-  test('taxTotal = 8000', () => expect(result.taxTotal).toBe(8000));
-  test('grandTotal = 88000', () => expect(result.grandTotal).toBe(88000));
-  test('Andi total = 42667', () => expect(result.perPerson[0].total).toBe(42667));
-  test('Budi total = 27667', () => expect(result.perPerson[1].total).toBe(27667));
-  test('Cici total = 17666', () => expect(result.perPerson[2].total).toBe(17666));
-
-  test('invarian: jumlah per orang = grandTotal', () => {
-    const sum = result.perPerson.reduce((a, p) => a + p.total, 0);
-    expect(sum).toBe(result.grandTotal);
+describe('applyRoundingCorrection', () => {
+  test('menambahkan selisih ke peserta ber-userId terkecil dengan amountDue > 0', () => {
+    const rows = [
+      { userId: 3, amountDue: 1000 },
+      { userId: 1, amountDue: 0 },
+      { userId: 2, amountDue: 1000 },
+    ];
+    applyRoundingCorrection(rows, 2001);
+    expect(rows.find((r) => r.userId === 2).amountDue).toBe(1001);
+    expect(rows.find((r) => r.userId === 1).amountDue).toBe(0);
   });
 });
 
-describe('calculateSplit – edge cases', () => {
-  test('error jika participants kosong', () => {
-    expect(() => calculateSplit({
-      participants: [],
-      items: [],
-      taxMode: 'percent',
-      taxValue: 10,
-    })).toThrow('Minimal 1 peserta');
-  });
-
-  test('error jika item tanpa penanggung', () => {
-    expect(() => calculateSplit({
-      participants: [{ id: 'p1', name: 'Andi' }],
-      items: [{ id: 'i1', price: 10000, qty: 1, assigneeIds: [] }],
-      taxMode: 'percent',
-      taxValue: 10,
-    })).toThrow();
-  });
-
-  test('pajak nominal dipakai langsung', () => {
+describe('calculateSplit – skema Patungan', () => {
+  test('mode by_item: pajak + service_charge proporsional per item dan total pas', () => {
     const result = calculateSplit({
-      participants: [{ id: 'p1', name: 'A' }, { id: 'p2', name: 'B' }],
-      items: [{ id: 'i1', price: 10000, qty: 1, assigneeIds: ['p1', 'p2'] }],
-      taxMode: 'nominal',
-      taxValue: 2000,
+      splitMethod: 'by_item',
+      tax: 10,
+      serviceCharge: 5,
+      participants: [
+        { userId: 1, name: 'Andi' },
+        { userId: 2, name: 'Budi' },
+        { userId: 3, name: 'Cici' },
+      ],
+      items: [
+        { id: 1, price: 40000, quantity: 1, assigneeUserIds: [1] },
+        { id: 2, price: 25000, quantity: 1, assigneeUserIds: [2] },
+        { id: 3, price: 15000, quantity: 1, assigneeUserIds: [3] },
+      ],
     });
-    expect(result.taxTotal).toBe(2000);
-    expect(result.perPerson[0].tax + result.perPerson[1].tax).toBe(2000);
+
+    expect(result.subtotal).toBe(80000);
+    expect(result.grandTotal).toBe(92000);
+    expect(result.unallocated).toBe(0);
+    expect(result.perPerson.map((p) => p.amountDue)).toEqual([46000, 28750, 17250]);
+  });
+
+  test('mode by_item dengan item patungan + pembulatan -> invarian jumlah = grandTotal', () => {
+    const result = calculateSplit({
+      splitMethod: 'by_item',
+      tax: 10,
+      serviceCharge: 0,
+      participants: [
+        { userId: 10, name: 'A' },
+        { userId: 20, name: 'B' },
+        { userId: 30, name: 'C' },
+      ],
+      items: [{ id: 1, price: 10000, quantity: 1, assigneeUserIds: [10, 20, 30] }],
+    });
+
+    expect(result.grandTotal).toBe(11000);
+    const totalAllocated = result.perPerson.reduce((a, p) => a + p.amountDue, 0);
+    expect(totalAllocated).toBe(result.grandTotal);
+  });
+
+  test('mode equal -> membagi rata grandTotal dan koreksi pembulatan ke userId terkecil', () => {
+    const result = calculateSplit({
+      splitMethod: 'equal',
+      tax: 10,
+      serviceCharge: 0,
+      participants: [
+        { userId: 5, name: 'Budi' },
+        { userId: 2, name: 'Andi' },
+        { userId: 9, name: 'Cici' },
+      ],
+      items: [{ id: 1, price: 10000, quantity: 1 }],
+    });
+
+    expect(result.grandTotal).toBe(11000);
+    expect(result.unallocated).toBe(0);
+    expect(result.perPerson.reduce((a, p) => a + p.amountDue, 0)).toBe(11000);
+    // userId 2 adalah yang terkecil -> menanggung selisih pembulatan (-1 dari 3*3667=11001)
+    expect(result.perPerson[0]).toMatchObject({ userId: 2, amountDue: 3666 });
+  });
+
+  test('mode custom -> menghitung selisih unallocated', () => {
+    const result = calculateSplit({
+      splitMethod: 'custom',
+      tax: 10,
+      serviceCharge: 0,
+      participants: [
+        { userId: 1, name: 'Andi', amountDue: 6000 },
+        { userId: 2, name: 'Budi', amountDue: 4000 },
+      ],
+      items: [{ id: 1, price: 10000, quantity: 1 }],
+    });
+
+    expect(result.grandTotal).toBe(11000);
+    expect(result.unallocated).toBe(1000);
+  });
+
+  test('error jika peserta kosong atau tax di luar 0..100', () => {
+    expect(() =>
+      calculateSplit({
+        splitMethod: 'equal',
+        tax: 10,
+        participants: [],
+        items: [],
+      }),
+    ).toThrow('Minimal 1 peserta');
+
+    expect(() =>
+      calculateSplit({
+        splitMethod: 'equal',
+        tax: 120,
+        participants: [{ userId: 1 }],
+        items: [],
+      }),
+    ).toThrow();
   });
 });

@@ -2,6 +2,7 @@
 
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const verifyToken = require('../../src/middlewares/verifyToken');
 
 describe('bcryptjs – password hashing', () => {
   const password = 'Password123!';
@@ -11,41 +12,61 @@ describe('bcryptjs – password hashing', () => {
     hash = await bcrypt.hash(password, 10);
   });
 
-  test('hash berbeda dari plaintext', () => {
+  test('hash berbeda dari plaintext dan diawali $2', () => {
     expect(hash).not.toBe(password);
-  });
-
-  test('hash dimulai dengan $2', () => {
     expect(hash).toMatch(/^\$2/);
   });
 
-  test('compare benar untuk password yang sesuai', async () => {
+  test('compare benar dan salah', async () => {
     expect(await bcrypt.compare(password, hash)).toBe(true);
-  });
-
-  test('compare salah untuk password yang tidak sesuai', async () => {
     expect(await bcrypt.compare('wrong-password', hash)).toBe(false);
   });
 });
 
-describe('jsonwebtoken – token JWT', () => {
-  const secret = 'test-secret-yang-cukup-panjang-32char!!';
-  const payload = { sub: 'user-uuid-123', role: 'user' };
+describe('jsonwebtoken – token JWT (integer sub)', () => {
+  const secret = process.env.JWT_SECRET;
+  const payload = { sub: 12, role: 'user' };
 
   test('sign dan verify berhasil', () => {
-    const token = jwt.sign(payload, secret, { expiresIn: '1h' });
+    const token = jwt.sign(payload, secret, { expiresIn: '24h' });
     const decoded = jwt.verify(token, secret);
-    expect(decoded.sub).toBe(payload.sub);
-    expect(decoded.role).toBe(payload.role);
+    expect(decoded.sub).toBe(12);
+    expect(decoded.role).toBe('user');
   });
 
-  test('token kedaluwarsa melempar error', () => {
-    const token = jwt.sign(payload, secret, { expiresIn: '0s' });
-    expect(() => jwt.verify(token, secret)).toThrow(jwt.TokenExpiredError);
-  });
+  test('token kedaluwarsa atau secret salah melempar error', () => {
+    const expired = jwt.sign(payload, secret, { expiresIn: -10 });
+    expect(() => jwt.verify(expired, secret)).toThrow(jwt.TokenExpiredError);
 
-  test('token dengan secret salah melempar error', () => {
     const token = jwt.sign(payload, secret, { expiresIn: '1h' });
     expect(() => jwt.verify(token, 'wrong-secret')).toThrow(jwt.JsonWebTokenError);
+  });
+});
+
+describe('verifyToken middleware', () => {
+  const run = (authorization) => {
+    const req = { headers: authorization ? { authorization } : {} };
+    const next = jest.fn();
+    verifyToken(req, {}, next);
+    return { req, next };
+  };
+
+  test('tanpa header / format salah / token invalid -> 401', () => {
+    expect(run().next.mock.calls[0][0].statusCode).toBe(401);
+    expect(run('Basic abc').next.mock.calls[0][0].statusCode).toBe(401);
+    expect(run('Bearer invalid.jwt.token').next.mock.calls[0][0].statusCode).toBe(401);
+  });
+
+  test('sub bukan integer positif -> 401', () => {
+    const token = jwt.sign({ sub: 'not-an-int', role: 'user' }, process.env.JWT_SECRET);
+    const { next } = run(`Bearer ${token}`);
+    expect(next.mock.calls[0][0].statusCode).toBe(401);
+  });
+
+  test('token valid -> req.user berisi id integer dan next() tanpa error', () => {
+    const token = jwt.sign({ sub: 7, role: 'user' }, process.env.JWT_SECRET, { expiresIn: '1h' });
+    const { req, next } = run(`Bearer ${token}`);
+    expect(req.user).toEqual({ id: 7, role: 'user' });
+    expect(next.mock.calls[0][0]).toBeUndefined();
   });
 });
