@@ -2,7 +2,7 @@
 
 /**
  * Bagi bilangan bulat `total` ke `n` bagian secara adil (largest-remainder).
- * Sisa rupiah (total % n) diberikan 1 per orang ke indeks pertama.
+ * Sisa pembagian (total % n) diberikan 1 per orang ke indeks pertama.
  * Jumlah semua bagian SELALU sama dengan total.
  *
  * @param {number} total  bilangan bulat >= 0
@@ -26,7 +26,7 @@ function splitEvenly(total, n) {
  * Sisa pembulatan dialokasikan dengan largest-remainder.
  *
  * @param {number}   total
- * @param {number[]} weights  subtotal per orang (bilangan bulat)
+ * @param {number[]} weights
  * @returns {number[]}
  */
 function splitProportionally(total, weights) {
@@ -47,85 +47,159 @@ function splitProportionally(total, weights) {
 }
 
 /**
- * Menghitung pembagian tagihan kafe (pajak dibagi rata ke semua peserta).
+ * Koreksi selisih pembulatan tepat ke peserta dengan amountDue > 0 ber-userId terkecil,
+ * selaras dengan fungsi SQL `public.recalculate_bill_participants`.
+ *
+ * @param {Array<{userId:number, amountDue:number}>} rows
+ * @param {number} targetTotal
+ */
+function applyRoundingCorrection(rows, targetTotal) {
+  const sum = rows.reduce((acc, r) => acc + r.amountDue, 0);
+  const diff = targetTotal - sum;
+  if (diff === 0 || !rows.length) {
+    return;
+  }
+  const candidates = rows.filter((r) => r.amountDue > 0).sort((a, b) => a.userId - b.userId);
+  const target = candidates[0] || [...rows].sort((a, b) => a.userId - b.userId)[0];
+  target.amountDue = Math.max(target.amountDue + diff, 0);
+}
+
+/**
+ * Menghitung pembagian tagihan sesuai skema Patungan Supabase:
+ * - `tax` & `serviceCharge` berupa persen (0..100) dari subtotal item.
+ * - `splitMethod`:
+ *   - `'equal'`: total tagihan (subtotal + pajak + service) dibagi rata ke semua peserta.
+ *   - `'by_item'`: tiap item dibagi rata ke pemakainya (`bill_splits`), lalu dikali
+ *     faktor `(1 + (tax + serviceCharge) / 100)` dan dibulatkan.
+ *   - `'custom'`: memakai `amountDue` tiap peserta dan menghitung `unallocated`
+ *     (`grandTotal - sum(amountDue)`).
+ * - Selisih pembulatan pada `'equal'` / `'by_item'` dikoreksi pada peserta ber-userId terkecil.
  *
  * @param {Object} bill
- * @param {Array<{id:string}>} bill.participants  urut sesuai sort_order
- * @param {Array<{id:string,price:number,qty:number,assigneeIds:string[]}>} bill.items
- * @param {'percent'|'nominal'} bill.taxMode
- * @param {number} bill.taxValue
- * @param {'percent'|'nominal'} [bill.serviceMode='percent']
- * @param {number}  [bill.serviceValue=0]
- * @param {'proportional'|'equal'} [bill.serviceSplit='proportional']
- * @returns {{ subtotal:number, taxTotal:number, serviceTotal:number, grandTotal:number,
- *             perPerson:Array }}
+ * @param {'equal'|'by_item'|'custom'} [bill.splitMethod='by_item']
+ * @param {number} [bill.tax=0]             persen 0..100
+ * @param {number} [bill.serviceCharge=0]   persen 0..100
+ * @param {Array<{userId:number, name?:string, amountDue?:number}>} bill.participants
+ * @param {Array<{id?:number, price:number, quantity:number, assigneeUserIds?:number[]}>} [bill.items=[]]
  */
 function calculateSplit(bill) {
   const {
-    participants,
-    items,
-    taxMode,
-    taxValue,
-    serviceMode = 'percent',
-    serviceValue = 0,
-    serviceSplit = 'proportional',
+    splitMethod = 'by_item',
+    tax = 0,
+    serviceCharge = 0,
+    participants = [],
+    items = [],
   } = bill;
 
+  if (!['equal', 'by_item', 'custom'].includes(splitMethod)) {
+    throw new Error(`splitMethod tidak valid: ${splitMethod}`);
+  }
+  if (tax < 0 || tax > 100) {
+    throw new Error('tax harus berada di antara 0 dan 100');
+  }
+  if (serviceCharge < 0 || serviceCharge > 100) {
+    throw new Error('serviceCharge harus berada di antara 0 dan 100');
+  }
   if (!participants.length) {
     throw new Error('Minimal 1 peserta');
   }
 
-  const idx = new Map(participants.map((p, i) => [p.id, i]));
-  const subtotals = participants.map(() => 0);
+  const orderedParticipants = [...participants].sort((a, b) => a.userId - b.userId);
+  const participantSet = new Set(orderedParticipants.map((p) => p.userId));
 
-  // 1. Item dibagi hanya ke penanggung item
-  items.forEach((item) => {
-    if (!item.assigneeIds || !item.assigneeIds.length) {
-      throw new Error(`Item ${item.id} belum punya penanggung`);
-    }
-    const itemTotal = item.price * item.qty;
-    const shares = splitEvenly(itemTotal, item.assigneeIds.length);
-    item.assigneeIds.forEach((pid, k) => {
-      if (!idx.has(pid)) {
-        throw new Error(`Peserta ${pid} tidak ada dalam daftar`);
+  const subtotal = items.reduce(
+    (sum, item) => sum + Number(item.price) * Number(item.quantity ?? 1),
+    0,
+  );
+  const factor = 1 + (Number(tax) + Number(serviceCharge)) / 100;
+  const grandTotal = Math.round(subtotal * factor);
+  const taxTotal = Math.round((subtotal * Number(tax)) / 100);
+  const serviceTotal = grandTotal - Math.round(subtotal) - taxTotal;
+
+  let perPerson;
+
+  if (splitMethod === 'custom') {
+    perPerson = orderedParticipants.map((p) => ({
+      userId: p.userId,
+      name: p.name || null,
+      itemSubtotal: 0,
+      amountDue: Math.round(Number(p.amountDue || 0) * 100) / 100,
+    }));
+    const allocated = perPerson.reduce((acc, p) => acc + p.amountDue, 0);
+    return {
+      splitMethod,
+      subtotal,
+      taxPercent: Number(tax),
+      serviceChargePercent: Number(serviceCharge),
+      taxTotal,
+      serviceTotal,
+      grandTotal,
+      unallocated: grandTotal - allocated,
+      perPerson,
+    };
+  }
+
+  if (splitMethod === 'equal') {
+    const n = orderedParticipants.length;
+    perPerson = orderedParticipants.map((p) => ({
+      userId: p.userId,
+      name: p.name || null,
+      itemSubtotal: Math.round(subtotal / n),
+      amountDue: Math.round(grandTotal / n),
+    }));
+    applyRoundingCorrection(perPerson, grandTotal);
+  } else {
+    // by_item: hitung bagian item per peserta, lalu kalikan factor (tax + service)
+    const rawItemTotals = new Map(orderedParticipants.map((p) => [p.userId, 0]));
+
+    items.forEach((item) => {
+      const assignees = item.assigneeUserIds || [];
+      if (!assignees.length) {
+        return;
       }
-      subtotals[idx.get(pid)] += shares[k];
+      const lineTotal = Number(item.price) * Number(item.quantity ?? 1);
+      const perAssignee = lineTotal / assignees.length;
+      assignees.forEach((uid) => {
+        if (!participantSet.has(uid)) {
+          throw new Error(`Peserta ${uid} tidak terdaftar pada tagihan`);
+        }
+        rawItemTotals.set(uid, rawItemTotals.get(uid) + perAssignee);
+      });
     });
-  });
 
-  const subtotalAll = subtotals.reduce((a, b) => a + b, 0);
+    perPerson = orderedParticipants.map((p) => {
+      const itemShare = rawItemTotals.get(p.userId) || 0;
+      return {
+        userId: p.userId,
+        name: p.name || null,
+        itemSubtotal: Math.round(itemShare),
+        amountDue: Math.round(itemShare * factor),
+      };
+    });
 
-  // 2. PAJAK dibagi RATA ke semua peserta (inti aplikasi)
-  const taxTotal =
-    taxMode === 'percent' ? Math.round((subtotalAll * taxValue) / 100) : Math.round(taxValue);
-  const taxShares = splitEvenly(taxTotal, participants.length);
+    const hasAnySplit = items.some((it) => (it.assigneeUserIds || []).length > 0);
+    if (hasAnySplit) {
+      applyRoundingCorrection(perPerson, grandTotal);
+    }
+  }
 
-  // 3. Service charge (opsional)
-  const serviceTotal =
-    serviceMode === 'percent'
-      ? Math.round((subtotalAll * serviceValue) / 100)
-      : Math.round(serviceValue);
-  const serviceShares =
-    serviceSplit === 'equal'
-      ? splitEvenly(serviceTotal, participants.length)
-      : splitProportionally(serviceTotal, subtotals);
-
-  const perPerson = participants.map((p, i) => ({
-    participantId: p.id,
-    name: p.name,
-    subtotal: subtotals[i],
-    tax: taxShares[i],
-    service: serviceShares[i],
-    total: subtotals[i] + taxShares[i] + serviceShares[i],
-  }));
-
+  const allocated = perPerson.reduce((acc, p) => acc + p.amountDue, 0);
   return {
-    subtotal: subtotalAll,
+    splitMethod,
+    subtotal,
+    taxPercent: Number(tax),
+    serviceChargePercent: Number(serviceCharge),
     taxTotal,
     serviceTotal,
-    grandTotal: subtotalAll + taxTotal + serviceTotal,
+    grandTotal,
+    unallocated: grandTotal - allocated,
     perPerson,
   };
 }
 
-module.exports = { splitEvenly, splitProportionally, calculateSplit };
+module.exports = {
+  splitEvenly,
+  splitProportionally,
+  applyRoundingCorrection,
+  calculateSplit,
+};
