@@ -1,0 +1,17 @@
+name: Backend Continuous Deployment
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy-backend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render Deploy Hook
+        run: curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+
+      - name: Health Check
+        run: |
+          sleep 60
+          curl -fsS --retry 6 --retry-delay 15 --retry-all-errors "${{ secrets.API_URL }}/api/v1/health"
